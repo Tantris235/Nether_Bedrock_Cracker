@@ -150,13 +150,14 @@ extern "C" int cuda_filter_batch(
     for (unsigned long long stage = 0; stage < stage_count; ++stage) {
         const unsigned long long multiplier = stage + 1 == stage_count ? 1 : 2;
         output_capacity = input_count * multiplier;
-        unsigned long long *output_buffer = output;
+        const bool output_is_first = output == first;
+        unsigned long long **output_buffer = output_is_first ? &first : &second;
         unsigned long long *output_buffer_capacity =
-            output == first ? &first_capacity : &second_capacity;
-        status = ensure_capacity(&output_buffer, output_buffer_capacity,
+            output_is_first ? &first_capacity : &second_capacity;
+        status = ensure_capacity(output_buffer, output_buffer_capacity,
                                  output_capacity, "grow stage output buffer");
         if (status != cudaSuccess) goto cleanup;
-        output = output_buffer;
+        output = *output_buffer;
 
         set_cuda_operation("reset stage output counter");
         status = cudaMemset(device_count, 0, sizeof(unsigned long long));
