@@ -37,15 +37,16 @@ fn configure_msvc(command: &mut Command) {
         devcmd.display()
     );
     let environment = Command::new("cmd.exe")
-        .args(["/d", "/s", "/c", &initialize])
+        .args(["/d", "/c", &initialize])
         .output()
         .expect("failed to initialize the Visual Studio build environment");
+    let stdout = String::from_utf8_lossy(&environment.stdout);
+    let stderr = String::from_utf8_lossy(&environment.stderr);
     assert!(
         environment.status.success(),
-        "VsDevCmd.bat failed to initialize the Visual Studio build environment"
+        "VsDevCmd.bat failed to initialize the Visual Studio build environment\nstdout: {stdout}\nstderr: {stderr}"
     );
-    let environment = String::from_utf8_lossy(&environment.stdout);
-    let variables = environment.lines().filter_map(|line| {
+    let variables = stdout.lines().filter_map(|line| {
         let (key, value) = line.split_once('=')?;
         (!key.is_empty() && !key.contains('=')).then_some((key, value))
     });
