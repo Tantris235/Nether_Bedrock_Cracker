@@ -2,6 +2,56 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+#[cfg(windows)]
+fn configure_msvc(command: &mut Command) {
+    let vswhere = PathBuf::from(
+        env::var_os("ProgramFiles(x86)").expect("ProgramFiles(x86) is set on Windows"),
+    )
+    .join("Microsoft Visual Studio")
+    .join("Installer")
+    .join("vswhere.exe");
+    let installation = Command::new(vswhere)
+        .args([
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "installationPath",
+        ])
+        .output()
+        .expect("failed to execute Visual Studio vswhere");
+    assert!(
+        installation.status.success(),
+        "vswhere failed to locate Visual Studio"
+    );
+    let installation = String::from_utf8(installation.stdout)
+        .expect("vswhere returned a non-UTF-8 installation path");
+    let devcmd = PathBuf::from(installation.trim())
+        .join("Common7")
+        .join("Tools")
+        .join("VsDevCmd.bat");
+    let initialize = format!(
+        "call \"{}\" -host_arch=x64 -arch=x64 && set",
+        devcmd.display()
+    );
+    let environment = Command::new("cmd.exe")
+        .args(["/d", "/s", "/c", &initialize])
+        .output()
+        .expect("failed to initialize the Visual Studio build environment");
+    assert!(
+        environment.status.success(),
+        "VsDevCmd.bat failed to initialize the Visual Studio build environment"
+    );
+    let environment = String::from_utf8_lossy(&environment.stdout);
+    let variables = environment.lines().filter_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (!key.is_empty() && !key.contains('=')).then_some((key, value))
+    });
+    command.envs(variables);
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=src/cuda_kernels.cu");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
@@ -46,6 +96,8 @@ fn main() {
         command.arg("-Xcompiler=-fPIC");
     } else {
         command.arg("-Xcompiler=/MT");
+        #[cfg(windows)]
+        configure_msvc(&mut command);
     }
 
     let status = command.status().expect("failed to execute nvcc");
