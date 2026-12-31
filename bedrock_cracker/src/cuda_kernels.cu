@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 
 struct CheckObject {
     unsigned long long pos_hash;
@@ -10,6 +11,11 @@ struct CheckObject {
 
 static constexpr unsigned long long MASK48 = 0xFFFFFFFFFFFFULL;
 static constexpr unsigned int THREADS = 256;
+static thread_local char last_cuda_operation[128] = "CUDA initialization";
+
+static void set_cuda_operation(const char *operation) {
+    std::snprintf(last_cuda_operation, sizeof(last_cuda_operation), "%s", operation);
+}
 
 __global__ void make_roots(unsigned long long start, unsigned long long count,
                            unsigned long long *roots) {
@@ -57,14 +63,19 @@ __global__ void filter_stage(const unsigned long long *input,
 
 static cudaError_t ensure_capacity(unsigned long long **buffer,
                                    unsigned long long *capacity,
-                                   unsigned long long required) {
+                                   unsigned long long required,
+                                   const char *label) {
     if (*capacity >= required) {
         return cudaSuccess;
     }
     if (*buffer != nullptr) {
-        cudaFree(*buffer);
+        set_cuda_operation("cudaFree while growing a device buffer");
+        cudaError_t status = cudaFree(*buffer);
+        if (status != cudaSuccess) return status;
         *buffer = nullptr;
+        *capacity = 0;
     }
+    set_cuda_operation(label);
     cudaError_t status = cudaMalloc(
         reinterpret_cast<void **>(buffer),
         required * sizeof(unsigned long long));
@@ -103,27 +114,34 @@ extern "C" int cuda_filter_batch(
         total_checks += stage_counts[i];
     }
     if (total_checks > 0) {
+        set_cuda_operation("allocate device checks");
         status = cudaMalloc(reinterpret_cast<void **>(&device_checks),
                             total_checks * sizeof(CheckObject));
         if (status != cudaSuccess) goto cleanup;
+        set_cuda_operation("copy checks to device");
         status = cudaMemcpy(device_checks, host_checks,
                             total_checks * sizeof(CheckObject),
                             cudaMemcpyHostToDevice);
         if (status != cudaSuccess) goto cleanup;
     }
 
-    status = ensure_capacity(&first, &first_capacity, root_count);
+    status = ensure_capacity(&first, &first_capacity, root_count,
+                             "allocate initial root buffer");
     if (status != cudaSuccess) goto cleanup;
-    status = ensure_capacity(&second, &second_capacity, root_count * 2);
+    status = ensure_capacity(&second, &second_capacity, root_count * 2,
+                             "allocate initial output buffer");
     if (status != cudaSuccess) goto cleanup;
+    set_cuda_operation("allocate device output counter");
     status = cudaMalloc(reinterpret_cast<void **>(&device_count),
                         sizeof(unsigned long long));
     if (status != cudaSuccess) goto cleanup;
 
+    set_cuda_operation("launch root generation kernel");
     make_roots<<<static_cast<unsigned int>((root_count + THREADS - 1) / THREADS),
                  THREADS>>>(start, root_count, first);
     status = cudaGetLastError();
     if (status != cudaSuccess) goto cleanup;
+    set_cuda_operation("synchronize root generation kernel");
     status = cudaDeviceSynchronize();
     if (status != cudaSuccess) goto cleanup;
 
@@ -136,23 +154,32 @@ extern "C" int cuda_filter_batch(
         unsigned long long *output_buffer_capacity =
             output == first ? &first_capacity : &second_capacity;
         status = ensure_capacity(&output_buffer, output_buffer_capacity,
-                                 output_capacity);
+                                 output_capacity, "grow stage output buffer");
         if (status != cudaSuccess) goto cleanup;
         output = output_buffer;
 
+        set_cuda_operation("reset stage output counter");
         status = cudaMemset(device_count, 0, sizeof(unsigned long long));
         if (status != cudaSuccess) goto cleanup;
 
         const CheckObject *stage_checks =
             stage_counts[stage] == 0 ? nullptr : device_checks + stage_offsets[stage];
+        char operation[128];
+        std::snprintf(operation, sizeof(operation), "launch filter kernel at stage %llu",
+                      stage);
+        set_cuda_operation(operation);
         filter_stage<<<static_cast<unsigned int>((input_count + THREADS - 1) / THREADS),
                        THREADS>>>(input, input_count, stage_checks,
                                   stage_counts[stage], 12 - stage,
                                   output, device_count);
         status = cudaGetLastError();
         if (status != cudaSuccess) goto cleanup;
+        std::snprintf(operation, sizeof(operation),
+                      "synchronize filter kernel at stage %llu", stage);
+        set_cuda_operation(operation);
         status = cudaDeviceSynchronize();
         if (status != cudaSuccess) goto cleanup;
+        set_cuda_operation("copy stage output count to host");
         status = cudaMemcpy(&input_count, device_count,
                             sizeof(unsigned long long), cudaMemcpyDeviceToHost);
         if (status != cudaSuccess) goto cleanup;
@@ -176,6 +203,7 @@ extern "C" int cuda_filter_batch(
             status = cudaErrorMemoryAllocation;
             goto cleanup;
         }
+        set_cuda_operation("copy search results to host");
         status = cudaMemcpy(*host_results, input,
                             input_count * sizeof(unsigned long long),
                             cudaMemcpyDeviceToHost);
@@ -201,5 +229,8 @@ extern "C" void cuda_release_results(unsigned long long *results) {
 }
 
 extern "C" const char *cuda_error_message(int error) {
-    return cudaGetErrorString(static_cast<cudaError_t>(error));
+    static thread_local char message[256];
+    std::snprintf(message, sizeof(message), "%s: %s", last_cuda_operation,
+                  cudaGetErrorString(static_cast<cudaError_t>(error)));
+    return message;
 }
