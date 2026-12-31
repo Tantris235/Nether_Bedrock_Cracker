@@ -1,9 +1,11 @@
 use std::env;
+#[cfg(windows)]
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(windows)]
-fn configure_msvc(command: &mut Command) {
+fn configure_msvc(command: &mut Command, out_dir: &PathBuf) {
     let vswhere = PathBuf::from(
         env::var_os("ProgramFiles(x86)").expect("ProgramFiles(x86) is set on Windows"),
     )
@@ -32,12 +34,18 @@ fn configure_msvc(command: &mut Command) {
         .join("Common7")
         .join("Tools")
         .join("VsDevCmd.bat");
-    let initialize = format!(
-        "call \"{}\" -host_arch=x64 -arch=x64 && set",
-        devcmd.display()
-    );
+    let initialize = out_dir.join("initialize-msvc-environment.cmd");
+    fs::write(
+        &initialize,
+        format!(
+            "@echo off\r\ncall \"{}\" -host_arch=x64 -arch=x64\r\nif errorlevel 1 exit /b %errorlevel%\r\nset\r\n",
+            devcmd.display()
+        ),
+    )
+    .expect("failed to write the Visual Studio environment script");
     let environment = Command::new("cmd.exe")
-        .args(["/d", "/c", &initialize])
+        .args(["/d", "/c"])
+        .arg(initialize)
         .output()
         .expect("failed to initialize the Visual Studio build environment");
     let stdout = String::from_utf8_lossy(&environment.stdout);
@@ -98,7 +106,7 @@ fn main() {
     } else {
         command.arg("-Xcompiler=/MT");
         #[cfg(windows)]
-        configure_msvc(&mut command);
+        configure_msvc(&mut command, &out_dir);
     }
 
     let status = command.status().expect("failed to execute nvcc");
