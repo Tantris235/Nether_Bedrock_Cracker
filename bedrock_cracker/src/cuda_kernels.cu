@@ -143,7 +143,7 @@ extern "C" int cuda_filter_batch(
         status = cudaMemset(device_count, 0, sizeof(unsigned long long));
         if (status != cudaSuccess) goto cleanup;
 
-        const unsigned long long *stage_checks =
+        const CheckObject *stage_checks =
             stage_counts[stage] == 0 ? nullptr : device_checks + stage_offsets[stage];
         filter_stage<<<static_cast<unsigned int>((input_count + THREADS - 1) / THREADS),
                        THREADS>>>(input, input_count, stage_checks,
