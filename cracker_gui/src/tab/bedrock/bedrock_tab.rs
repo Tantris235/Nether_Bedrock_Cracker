@@ -5,11 +5,16 @@ use crate::tab::controls::{ApplicationTab, CrackerEvent, CrackerState, TabMessag
 
 use async_std::fs::File;
 use async_std::task::spawn_blocking;
+#[cfg(feature = "cuda")]
+use bedrock_cracker::search_bedrock_pattern_cuda;
+#[cfg(not(feature = "cuda"))]
+use bedrock_cracker::search_bedrock_pattern;
+use iced::{futures, Element, Length, Padding, Subscription, subscription, Command};
+use bedrock_cracker::{CrackProgress, estimate_result_amount, search_bedrock_pattern_with_list};
+use bedrock_cracker::raw_data::block::Block as BlockInfo;
+
 use iced::futures::io::BufWriter;
 use iced::futures::{AsyncWriteExt, SinkExt};
-use iced::{futures, Element, Length, Padding, Subscription, subscription, Command};
-use bedrock_cracker::{CrackProgress, estimate_result_amount, search_bedrock_pattern, search_bedrock_pattern_with_list};
-use bedrock_cracker::raw_data::block::Block as BlockInfo;
 
 use iced::widget::{button, Column, column, pick_list, row, Scrollable, text, tooltip};
 use iced::widget::tooltip::Position;
@@ -264,13 +269,31 @@ pub fn crack(
 
             let (sender, mut receiver) = channel(100);
 
-            if seed_list.is_empty() {
-                spawn_blocking(move || search_bedrock_pattern(&blocks, threads, mode, output_mode, sender));
-            } else {
-                spawn_blocking(move || search_bedrock_pattern_with_list(&blocks, threads, &seed_list, mode, sender));
-            }
+            let error_sender = sender.clone();
+            let search_task = spawn_blocking(move || {
+                if seed_list.is_empty() {
+                    #[cfg(feature = "cuda")]
+                    {
+                        search_bedrock_pattern_cuda(&blocks, mode, output_mode, sender)
+                    }
+                    #[cfg(not(feature = "cuda"))]
+                    {
+                        search_bedrock_pattern(&blocks, threads, mode, output_mode, sender);
+                        Ok(())
+                    }
+                } else {
+                    search_bedrock_pattern_with_list(&blocks, threads, &seed_list, mode, sender);
+                    Ok(())
+                }
+            });
+            async_std::task::spawn(async move {
+                if let Err(error) = search_task.await {
+                    let _ = error_sender.send(CrackProgress::Error(error)).await;
+                }
+            });
 
             let mut seeds = vec![];
+            let mut failed = false;
             while let Some(pl_event) = receiver.recv().await {
                 match pl_event {
                     CrackProgress::Progress(num) => {
@@ -287,9 +310,16 @@ pub fn crack(
                         }
                         seeds.push(seed);
                     }
+                    CrackProgress::Error(error) => {
+                        output.send(CrackerEvent::Error(error)).await.unwrap();
+                        failed = true;
+                        break;
+                    }
                 };
             }
-            output.send(CrackerEvent::Finished).await.unwrap();
+            if !failed {
+                output.send(CrackerEvent::Finished).await.unwrap();
+            }
 
             iced::futures::future::pending().await
         }

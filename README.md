@@ -56,3 +56,13 @@ https://visualstudio.microsoft.com/visual-cpp-build-tools/
 3. Open a terminal in the unzipped directory.
 4. Run the command `cargo build --release`.
 5. The executable should now be located at `/target/release/bedrock_cracker`.
+
+### NVIDIA CUDA
+
+The GitHub Actions release includes additional CUDA-enabled Linux and Windows builds. These builds run the exhaustive seed-space filtering on the GPU; final comparisons and loading a seed list still use the CPU. The original CPU builds remain available for systems without an NVIDIA GPU.
+
+An RTX 4060 laptop GPU is supported. Install a current NVIDIA driver, then download the matching CUDA build from Releases. CUDA-enabled builds are compiled for compute capability 8.9. GitHub-hosted runners can compile these binaries but do not provide an NVIDIA GPU, so GPU runtime testing must be done on a CUDA-equipped machine.
+
+To build locally, install CUDA Toolkit 12.6 and run `cargo build --release --package cracker_gui --features cuda`.
+
+To publish a release manually, open **Actions → Build → Run workflow**, select the `gui` branch, and provide a tag such as `v0.2.5`. The workflow builds all CPU and CUDA artifacts and attaches them to the release. Pushing a tag continues to trigger the release automatically.

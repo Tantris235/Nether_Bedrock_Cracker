@@ -3,6 +3,12 @@
 
 name: Build
 on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Release tag to create (for example v0.2.5)
+        required: true
+        type: string
   push:
     branches:
       - gui
@@ -17,13 +23,13 @@ jobs:
       - uses: hecrj/setup-rust-action@v1
       - name: Install cargo-deb
         run: cargo install cargo-deb
-      - uses: actions/checkout@master
+      - uses: actions/checkout@v4
       - name: Build cracker_gui binary
         run: cargo build --verbose --profile release-opt --package cracker_gui
       - name: Rename
         run: mv target/release-opt/cracker_gui bedrock_cracker-x86_64-unknown-linux-gnu
       - name: Archive cracker_gui binary
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: bedrock_cracker-x86_64-unknown-linux-gnu
           path: bedrock_cracker-x86_64-unknown-linux-gnu
@@ -32,7 +38,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: hecrj/setup-rust-action@v1
-      - uses: actions/checkout@master
+      - uses: actions/checkout@v4
       - name: Enable static CRT linkage
         run: |
           mkdir .cargo
@@ -46,7 +52,7 @@ jobs:
       - name: Rename
         run: mv target/release-opt/cracker_gui.exe cracker_gui-x86_64-pc-windows-msvc.exe
       - name: Archive cracker_gui binary
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: cracker_gui-x86_64-pc-windows-msvc
           path: cracker_gui-x86_64-pc-windows-msvc.exe
@@ -55,7 +61,7 @@ jobs:
     runs-on: macOS-latest
     steps:
       - uses: hecrj/setup-rust-action@v1
-      - uses: actions/checkout@master
+      - uses: actions/checkout@v4
       - name: Build cracker_gui binary
         env:
           MACOSX_DEPLOYMENT_TARGET: 10.14
@@ -65,22 +71,72 @@ jobs:
       - name: Rename
         run: mv target/release-opt/cracker_gui cracker_gui-x86_64-apple-darwin
       - name: Archive cracker_gui binary
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: cracker_gui-x86_64-apple-darwin
           path: cracker_gui-x86_64-apple-darwin
 
+  cuda_linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hecrj/setup-rust-action@v1
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.6.3'
+      - name: Test CUDA filter plan
+        run: cargo test --package bedrock_cracker --features cuda
+      - name: Build CUDA-enabled cracker_gui binary
+        run: cargo build --verbose --profile release-opt --package cracker_gui --features cuda
+      - name: Rename
+        run: mv target/release-opt/cracker_gui bedrock_cracker-cuda-x86_64-unknown-linux-gnu
+      - name: Archive CUDA-enabled binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bedrock_cracker-cuda-x86_64-unknown-linux-gnu
+          path: bedrock_cracker-cuda-x86_64-unknown-linux-gnu
+
+  cuda_windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hecrj/setup-rust-action@v1
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.6.3'
+      - name: Enable static CRT linkage
+        run: |
+          mkdir .cargo
+          echo '[target.x86_64-pc-windows-msvc]' >> .cargo/config
+          echo 'rustflags = ["-Ctarget-feature=+crt-static"]' >> .cargo/config
+      - name: Test CUDA filter plan
+        run: cargo test --package bedrock_cracker --features cuda
+      - name: Hide console window
+        run: |
+          sed -i '1 i\#![windows_subsystem = \"windows\"]' cracker_gui/src/main.rs
+      - name: Build CUDA-enabled cracker_gui binary
+        run: cargo build --verbose --profile release-opt --package cracker_gui --features cuda
+      - name: Rename
+        run: mv target/release-opt/cracker_gui.exe bedrock_cracker-cuda-x86_64-pc-windows-msvc.exe
+      - name: Archive CUDA-enabled binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bedrock_cracker-cuda-x86_64-pc-windows-msvc
+          path: bedrock_cracker-cuda-x86_64-pc-windows-msvc.exe
+
 
   create_release:
-    needs: [linux, windows, macos]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [linux, windows, macos, cuda_linux, cuda_windows]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
 
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Check out code
-        uses: actions/checkout@v3
-      - uses: actions/download-artifact@v3
+        uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
           path: artifacts-dl
       - name: Move files from sub folders into one folder
@@ -88,6 +144,9 @@ jobs:
           mkdir artifacts
           find artifacts-dl/ -type f -exec mv -t artifacts/ {} +
       - name: Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag_name || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
           files: artifacts/*

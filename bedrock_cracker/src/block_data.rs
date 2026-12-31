@@ -108,7 +108,8 @@ impl BlockFilter {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CheckObject {
     pos_hash: u64,
     condition: u64,
@@ -138,7 +139,6 @@ impl CheckObject {
             < self.condition
     }
 }
-
 
 pub fn get_filter_power(filters: &[BlockFilter]) -> u64 {
     let resulting_seeds: f64 = filters

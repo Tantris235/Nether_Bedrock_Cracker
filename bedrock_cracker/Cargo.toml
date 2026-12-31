@@ -5,6 +5,7 @@ edition = "2021"
 
 [features]
 tokio = ["dep:tokio"]
+cuda = []
 
 [dependencies]
 next_long_reverser = "0.1.0"

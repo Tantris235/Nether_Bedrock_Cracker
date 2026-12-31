@@ -1,12 +1,12 @@
 mod block_data;
 mod layer;
+#[cfg(feature = "cuda")]
+mod cuda;
 pub mod raw_data;
 
 use std::cmp::min;
-
 use std::{thread};
 use std::sync::Arc;
-
 
 use crate::block_data::{BlockFilter, get_filter_power};
 use crate::layer::{create_filter_tree, flat_search};
@@ -43,26 +43,21 @@ pub fn search_bedrock_pattern_with_list<S: Sender + 'static>(blocks: &[Block], t
     let roof_blocks = Arc::new(roof_blocks);
     let floor_blocks = Arc::new(floor_blocks);
 
-
     let chunk_size = seed_list.len() as f64 / thread_count as f64;
-
 
     let chunks = seed_list.chunks(chunk_size.ceil() as usize);
 
-    for chunk in chunks.into_iter() {
-
+    for chunk in chunks {
         let chunk = Vec::from(chunk);
         let sender = sender.clone();
         let roof_blocks = roof_blocks.clone();
         let floor_blocks = floor_blocks.clone();
 
         thread::spawn(move||{
-
             flat_search(&chunk, roof_blocks, floor_blocks, sender);
         });
     }
 }
-
 
 pub fn search_bedrock_pattern<S: Sender + 'static>(blocks: &[Block], thread_count: u64, mode: BedrockGeneration, output: OutputMode, sender: S) {
     let checks = create_filter_tree(blocks, mode, output, sender.clone());
@@ -83,6 +78,7 @@ pub fn search_bedrock_pattern<S: Sender + 'static>(blocks: &[Block], thread_coun
                 for upper_bits in (start_bits..chunk_end).step_by(1 << 12) {
                     checks.run_checks(upper_bits);
                 }
+
                 //dropping the receiver stops the threads
                 if !sender.send(CrackProgress::Progress(chunk_end - start_bits)) {
                     return;
@@ -94,8 +90,19 @@ pub fn search_bedrock_pattern<S: Sender + 'static>(blocks: &[Block], thread_coun
     }
 }
 
+#[cfg(feature = "cuda")]
+pub fn search_bedrock_pattern_cuda<S: Sender>(
+    blocks: &[Block],
+    mode: BedrockGeneration,
+    output: OutputMode,
+    sender: S,
+) -> Result<(), String> {
+    layer::search_bedrock_pattern_cuda(blocks, mode, output, sender)
+}
+
 #[derive(Clone, Debug)]
 pub enum CrackProgress {
     Seed(u64),
     Progress(u64),
+    Error(String),
 }

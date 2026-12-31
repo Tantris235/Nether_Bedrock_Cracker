@@ -135,6 +135,12 @@ where
                 }
                 CrackerEvent::Started => self.cracking = CrackerState::Running,
                 CrackerEvent::Finished => self.end_crack(false),
+                CrackerEvent::Error(error) => {
+                    if let Some(meta_data) = self.crack_data.as_mut() {
+                        meta_data.error = Some(error);
+                    }
+                    self.end_crack(false);
+                }
             },
             ControlMessage::LoadConfig => {
                 return Command::perform(
@@ -203,6 +209,9 @@ where
             if let TimeElapsed::Running(_, percent) = meta_data.time {
                 progress_data = progress_data.push(progress_bar(0.0..=1.0, percent));
             }
+            if let Some(error) = &meta_data.error {
+                progress_data = progress_data.push(text(error));
+            }
             row = row.push(progress_data.push(text(meta_data)));
         }
 
@@ -235,6 +244,7 @@ pub enum CrackerEvent {
     ProgressUpdate(f32, Vec<String>),
     Started,
     Finished,
+    Error(String),
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -250,6 +260,7 @@ struct MetaData {
     results_found: usize,
     results: Vec<String>,
     time: TimeElapsed,
+    error: Option<String>,
 }
 
 impl MetaData {
@@ -258,6 +269,7 @@ impl MetaData {
             results_found: 0,
             results: vec![],
             time: TimeElapsed::Running(Instant::now(), 0.0),
+            error: None,
         }
     }
 

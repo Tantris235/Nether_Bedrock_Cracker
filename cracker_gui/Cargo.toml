@@ -13,3 +13,6 @@ num_cpus = "1.16"
 rfd = { version = "0.14", default-features = false, features = ["tokio","xdg-portal"]}
 bedrock_cracker = { path = "../bedrock_cracker", features = ["tokio"] }
 
+[features]
+cuda = ["bedrock_cracker/cuda"]
+

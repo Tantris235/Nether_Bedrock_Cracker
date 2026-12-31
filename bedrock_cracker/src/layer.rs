@@ -96,7 +96,6 @@ pub fn create_filter_tree<S: Sender>(blocks: &[Block], mode: BedrockGeneration, 
         .expect("For some reason no layers were created")
 }
 
-
 #[derive(Debug, Clone)]
 pub struct Layer<S: Sender> {
     checks: Vec<[CheckObject; 8]>,
@@ -143,6 +142,54 @@ impl<S: Sender> Layer<S> {
             }
         }
     }
+
+    #[cfg(feature = "cuda")]
+    fn collect_cuda_stages<'a>(
+        &'a self,
+        stages: &mut Vec<Vec<CheckObject>>,
+        cross_comparison: &mut Option<&'a CrossComparison<S>>,
+    ) {
+        stages.push(self.checks.iter().flatten().copied().collect());
+        match &self.next_operation {
+            NextOperation::Layer(layer) => layer.collect_cuda_stages(stages, cross_comparison),
+            NextOperation::CrossComparison(cross) => *cross_comparison = Some(cross),
+            NextOperation::None => {}
+        }
+    }
+}
+
+#[cfg(feature = "cuda")]
+pub fn search_bedrock_pattern_cuda<S: Sender>(
+    blocks: &[Block],
+    mode: BedrockGeneration,
+    output: OutputMode,
+    sender: S,
+) -> Result<(), String> {
+    const ROOTS_PER_BATCH: u64 = 1 << 24;
+    if blocks.is_empty() {
+        return Err("Enter at least one bedrock position before starting CUDA search".to_string());
+    }
+    let tree = create_filter_tree(blocks, mode, output, sender.clone());
+    let mut stages = Vec::new();
+    let mut cross_comparison = None;
+    tree.collect_cuda_stages(&mut stages, &mut cross_comparison);
+    let cross_comparison =
+        cross_comparison.ok_or_else(|| "CUDA search plan has no final comparison".to_string())?;
+
+    let mut root_start = 0;
+    let root_count_total = 1u64 << 36;
+    while root_start < root_count_total {
+        let root_count = (root_count_total - root_start).min(ROOTS_PER_BATCH);
+        let candidates = crate::cuda::filter_batch(root_start << 12, root_count, &stages)?;
+        for candidate in candidates {
+            cross_comparison.run(candidate);
+        }
+        if !sender.send(CrackProgress::Progress(root_count << 12)) {
+            return Ok(());
+        }
+        root_start += root_count;
+    }
+    Ok(())
 }
 
 fn reverse_next_long(seed: u64) -> Vec<u64> {
@@ -358,5 +405,41 @@ mod tests {
             panic!("No seed found")
         }
     }
-}
 
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn test_cuda_stage_plan_matches_filter_tree() {
+        let (sender, receiver) = mpsc::channel();
+        let tree = create_filter_tree(&BLOCKS, BedrockGeneration::Normal, OutputMode::WorldSeed, sender);
+        let mut stages = Vec::new();
+        let mut cross_comparison = None;
+        tree.collect_cuda_stages(&mut stages, &mut cross_comparison);
+
+        let mut active = vec![ROOF_SEED & 0xFFFF_FFFF_F000];
+        for (stage, checks) in stages.iter().enumerate() {
+            let lower_bits = 12 - stage as u64;
+            let split = 1 << lower_bits.saturating_sub(1);
+            let mut next = Vec::new();
+            for seed in active {
+                if checks.iter().any(|check| check.check(seed)) {
+                    continue;
+                }
+                if lower_bits == 0 {
+                    next.push(seed);
+                } else {
+                    next.push(seed);
+                    next.push(seed + split);
+                }
+            }
+            active = next;
+        }
+
+        let cross_comparison = cross_comparison.expect("final comparison exists");
+        for candidate in active {
+            cross_comparison.run(candidate);
+        }
+        assert!(receiver
+            .try_iter()
+            .any(|progress| matches!(progress, CrackProgress::Seed(seed) if seed == WORLD_SEED)));
+    }
+}
